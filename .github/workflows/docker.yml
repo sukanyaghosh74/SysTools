@@ -1,0 +1,271 @@
+name: Docker Build and Push
+
+on:
+  push:
+    branches: [ main, develop ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  schedule:
+    # Run weekly to update base images
+    - cron: '0 2 * * 0'
+
+env:
+  REGISTRY: docker.io
+  IMAGE_NAME: systools
+
+jobs:
+  # Build and test Docker images
+  build:
+    name: Build Docker Images
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        variant: [production, development, testing]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Docker Hub
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=ref,event=branch
+            type=ref,event=pr
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=${{ matrix.variant }},enable={{is_default_branch}}
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: ${{ matrix.variant == 'production' && 'Dockerfile' || matrix.variant == 'development' && 'docker/Dockerfile.dev' || 'docker/Dockerfile.test' }}
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          build-args: |
+            BUILD_DATE=${{ fromJSON(steps.meta.outputs.json).labels['org.opencontainers.image.created'] }}
+            VCS_REF=${{ github.sha }}
+            VERSION=${{ fromJSON(steps.meta.outputs.json).labels['org.opencontainers.image.version'] }}
+
+  # Test Docker images
+  test:
+    name: Test Docker Images
+    runs-on: ubuntu-latest
+    needs: build
+    strategy:
+      matrix:
+        variant: [production, development, testing]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build test image
+        run: |
+          docker build -t systools-${{ matrix.variant }}:test \
+            -f ${{ matrix.variant == 'production' && 'Dockerfile' || matrix.variant == 'development' && 'docker/Dockerfile.dev' || 'docker/Dockerfile.test' }} .
+
+      - name: Test production image
+        if: matrix.variant == 'production'
+        run: |
+          # Test basic functionality
+          docker run --rm systools-production:test --help
+          docker run --rm systools-production:test --version
+          
+          # Test individual commands
+          docker run --rm systools-production:test sys-info --help
+          docker run --rm systools-production:test disk-usage --help
+          docker run --rm systools-production:test build-helper --help
+          
+          # Test with system access
+          docker run --rm -v /proc:/proc:ro -v /sys:/sys:ro systools-production:test sys-info --json
+          docker run --rm -v /proc:/proc:ro systools-production:test disk-usage --json
+
+      - name: Test development image
+        if: matrix.variant == 'development'
+        run: |
+          # Test basic functionality
+          docker run --rm systools-development:test --help
+          docker run --rm systools-development:test --version
+          
+          # Test development tools
+          docker run --rm systools-development:test python --version
+          docker run --rm systools-development:test pip --version
+          docker run --rm systools-development:test pytest --version
+
+      - name: Test testing image
+        if: matrix.variant == 'testing'
+        run: |
+          # Test basic functionality
+          docker run --rm systools-testing:test --help
+          docker run --rm systools-testing:test --version
+          
+          # Test that tests can run
+          docker run --rm systools-testing:test python -m pytest --version
+
+  # Security scan
+  security:
+    name: Security Scan
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build image for scanning
+        run: docker build -t systools:scan .
+
+      - name: Run Trivy vulnerability scanner
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: 'systools:scan'
+          format: 'sarif'
+          output: 'trivy-results.sarif'
+
+      - name: Upload Trivy scan results to GitHub Security tab
+        uses: github/codeql-action/upload-sarif@v2
+        if: always()
+        with:
+          sarif_file: 'trivy-results.sarif'
+
+      - name: Run Trivy vulnerability scanner (table format)
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: 'systools:scan'
+          format: 'table'
+
+  # Performance test
+  performance:
+    name: Performance Test
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build image for performance testing
+        run: docker build -t systools:perf .
+
+      - name: Test image size
+        run: |
+          SIZE=$(docker images systools:perf --format "table {{.Size}}")
+          echo "Image size: $SIZE"
+          
+          # Check if image size is reasonable (less than 500MB)
+          SIZE_BYTES=$(docker images systools:perf --format "{{.Size}}" | sed 's/[^0-9.]*//g')
+          if (( $(echo "$SIZE_BYTES > 500" | bc -l) )); then
+            echo "Warning: Image size is larger than 500MB"
+          fi
+
+      - name: Test startup time
+        run: |
+          # Measure startup time
+          START_TIME=$(date +%s%N)
+          docker run --rm systools:perf --version > /dev/null
+          END_TIME=$(date +%s%N)
+          DURATION=$(( (END_TIME - START_TIME) / 1000000 ))
+          echo "Startup time: ${DURATION}ms"
+          
+          # Check if startup time is reasonable (less than 5 seconds)
+          if [ $DURATION -gt 5000 ]; then
+            echo "Warning: Startup time is longer than 5 seconds"
+          fi
+
+  # Multi-architecture build
+  multiarch:
+    name: Multi-Architecture Build
+    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=ref,event=branch
+            type=ref,event=pr
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Build and push multi-arch image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64,linux/arm/v7
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # Docker Compose test
+  compose:
+    name: Docker Compose Test
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Test Docker Compose
+        run: |
+          # Test basic compose
+          docker-compose up --build --abort-on-container-exit systools
+          
+          # Test development compose
+          docker-compose --profile dev up --build --abort-on-container-exit systools-dev
+          
+          # Test testing compose
+          docker-compose --profile test up --build --abort-on-container-exit systools-test
+
+  # Cleanup
+  cleanup:
+    name: Cleanup
+    runs-on: ubuntu-latest
+    needs: [build, test, security, performance, multiarch, compose]
+    if: always()
+    steps:
+      - name: Clean up Docker images
+        run: |
+          docker system prune -f
+          docker volume prune -f

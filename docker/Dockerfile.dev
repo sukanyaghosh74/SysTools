@@ -1,0 +1,98 @@
+# Development Dockerfile for SysTools
+# Optimized for development with live code mounting and debugging tools
+
+FROM python:3.11-slim
+
+# Set environment variables
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONPATH=/app \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+# Install system dependencies
+RUN apt-get update && apt-get install -y \
+    # Core utilities
+    bash \
+    coreutils \
+    findutils \
+    grep \
+    sed \
+    awk \
+    # System information tools
+    procps \
+    lsof \
+    net-tools \
+    # Disk utilities
+    util-linux \
+    # Build tools
+    make \
+    gcc \
+    g++ \
+    # Development tools
+    git \
+    vim \
+    nano \
+    curl \
+    wget \
+    # Network tools
+    iputils-ping \
+    # Text processing
+    less \
+    # JSON processing
+    jq \
+    # Debugging tools
+    strace \
+    ltrace \
+    gdb \
+    # Clean up
+    && rm -rf /var/lib/apt/lists/* \
+    && apt-get clean
+
+# Create development user
+RUN groupadd -r dev && useradd -r -g dev -m -s /bin/bash dev
+
+# Set working directory
+WORKDIR /app
+
+# Copy requirements
+COPY requirements.txt .
+
+# Install Python dependencies including development tools
+RUN pip install --no-cache-dir -r requirements.txt && \
+    pip install --no-cache-dir \
+    pytest-cov \
+    black \
+    flake8 \
+    mypy \
+    pre-commit \
+    ipython \
+    jupyter
+
+# Copy application code
+COPY . .
+
+# Install the application in development mode
+RUN pip install -e .
+
+# Make bash scripts executable
+RUN find ./systools/bash_tools -name "*.sh" -exec chmod +x {} \;
+
+# Create directories for development
+RUN mkdir -p /app/data /app/logs /app/tmp && \
+    chown -R dev:dev /app
+
+# Switch to development user
+USER dev
+
+# Set default command
+CMD ["bash"]
+
+# Labels
+LABEL maintainer="SysTools Contributors <systools@example.com>" \
+      version="1.0.0-dev" \
+      description="Development environment for SysTools" \
+      org.opencontainers.image.title="SysTools Development" \
+      org.opencontainers.image.description="Development environment for SysTools with debugging tools" \
+      org.opencontainers.image.version="1.0.0-dev" \
+      org.opencontainers.image.authors="SysTools Contributors"

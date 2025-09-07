@@ -1,0 +1,161 @@
+version: '3.8'
+
+services:
+  systools:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: systools:latest
+    container_name: systools-container
+    volumes:
+      # Mount host directories for data access
+      - ./data:/data:ro
+      - ./logs:/logs:ro
+      - /var/log:/var/log:ro
+      - /proc:/proc:ro
+      - /sys:/sys:ro
+      - /etc:/etc:ro
+    environment:
+      - PYTHONUNBUFFERED=1
+      - TZ=UTC
+    # Override default command
+    command: ["--help"]
+    # Security options
+    security_opt:
+      - no-new-privileges:true
+    # Resource limits
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: '1.0'
+        reservations:
+          memory: 128M
+          cpus: '0.25'
+    # Restart policy
+    restart: unless-stopped
+    # Health check
+    healthcheck:
+      test: ["CMD", "systools", "--version"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  # Development service with live code mounting
+  systools-dev:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: systools:dev
+    container_name: systools-dev-container
+    volumes:
+      # Mount source code for development
+      - .:/app
+      - ./data:/data:ro
+      - ./logs:/logs:ro
+      - /var/log:/var/log:ro
+      - /proc:/proc:ro
+      - /sys:/sys:ro
+      - /etc:/etc:ro
+    environment:
+      - PYTHONUNBUFFERED=1
+      - PYTHONPATH=/app
+      - TZ=UTC
+    # Install in development mode
+    command: ["bash", "-c", "pip install -e . && systools --help"]
+    # Security options
+    security_opt:
+      - no-new-privileges:true
+    # Resource limits
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+          cpus: '2.0'
+        reservations:
+          memory: 256M
+          cpus: '0.5'
+    # Restart policy
+    restart: "no"
+    profiles:
+      - dev
+
+  # Testing service
+  systools-test:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: systools:test
+    container_name: systools-test-container
+    volumes:
+      - .:/app
+      - ./tests:/app/tests
+    environment:
+      - PYTHONUNBUFFERED=1
+      - PYTHONPATH=/app
+      - TZ=UTC
+    # Run tests
+    command: ["bash", "-c", "pip install -e . && python -m pytest tests/ -v"]
+    # Security options
+    security_opt:
+      - no-new-privileges:true
+    # Resource limits
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+          cpus: '2.0'
+        reservations:
+          memory: 256M
+          cpus: '0.5'
+    # Restart policy
+    restart: "no"
+    profiles:
+      - test
+
+  # Shell testing service
+  systools-shell-test:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: systools:shell-test
+    container_name: systools-shell-test-container
+    volumes:
+      - .:/app
+      - ./tests:/app/tests
+    environment:
+      - PYTHONUNBUFFERED=1
+      - PYTHONPATH=/app
+      - TZ=UTC
+    # Run shell tests
+    command: ["bash", "/app/tests/test_shell.sh"]
+    # Security options
+    security_opt:
+      - no-new-privileges:true
+    # Resource limits
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+          cpus: '2.0'
+        reservations:
+          memory: 256M
+          cpus: '0.5'
+    # Restart policy
+    restart: "no"
+    profiles:
+      - shell-test
+
+# Networks
+networks:
+  default:
+    name: systools-network
+    driver: bridge
+
+# Volumes
+volumes:
+  systools-data:
+    driver: local
+  systools-logs:
+    driver: local

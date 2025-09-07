@@ -1,0 +1,93 @@
+# Testing Dockerfile for SysTools
+# Optimized for running tests in CI/CD environments
+
+FROM python:3.11-slim
+
+# Set environment variables
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONPATH=/app \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+# Install system dependencies for testing
+RUN apt-get update && apt-get install -y \
+    # Core utilities
+    bash \
+    coreutils \
+    findutils \
+    grep \
+    sed \
+    awk \
+    # System information tools
+    procps \
+    lsof \
+    net-tools \
+    # Disk utilities
+    util-linux \
+    # Build tools (for build-helper tests)
+    make \
+    gcc \
+    g++ \
+    # Network tools
+    iputils-ping \
+    curl \
+    wget \
+    # Text processing
+    less \
+    # JSON processing
+    jq \
+    # Testing tools
+    expect \
+    # Clean up
+    && rm -rf /var/lib/apt/lists/* \
+    && apt-get clean
+
+# Create test user
+RUN groupadd -r testuser && useradd -r -g testuser testuser
+
+# Set working directory
+WORKDIR /app
+
+# Copy requirements
+COPY requirements.txt .
+
+# Install Python dependencies including testing tools
+RUN pip install --no-cache-dir -r requirements.txt && \
+    pip install --no-cache-dir \
+    pytest-cov \
+    pytest-xdist \
+    pytest-mock \
+    pytest-timeout \
+    coverage \
+    black \
+    flake8 \
+    mypy
+
+# Copy application code
+COPY . .
+
+# Install the application in development mode
+RUN pip install -e .
+
+# Make bash scripts executable
+RUN find ./systools/bash_tools -name "*.sh" -exec chmod +x {} \;
+
+# Create test directories
+RUN mkdir -p /app/data /app/logs /app/tmp /app/test-results && \
+    chown -R testuser:testuser /app
+
+# Switch to test user
+USER testuser
+
+# Set default command to run tests
+CMD ["python", "-m", "pytest", "tests/", "-v", "--cov=systools", "--cov-report=xml", "--cov-report=html"]
+
+# Labels
+LABEL maintainer="SysTools Contributors <systools@example.com>" \
+      version="1.0.0-test" \
+      description="Testing environment for SysTools" \
+      org.opencontainers.image.title="SysTools Testing" \
+      org.opencontainers.image.description="Testing environment for SysTools with comprehensive test tools" \
+      org.opencontainers.image.version="1.0.0-test" \
+      org.opencontainers.image.authors="SysTools Contributors"
